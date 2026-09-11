@@ -159,6 +159,15 @@ when importing a Streamlit script outside the server and can be ignored.
   fetch fails (`ERR_CERT_AUTHORITY_INVALID` / "Failed to fetch metrics
   config") because outbound telemetry is blocked. This does not affect the
   app — the driver still passes. Don't treat these as failures.
+- **`fullPage: true` does not capture the Sync Plan on its own.** Streamlit
+  renders the plan inside a scrollable inner container; the outer document
+  stays at viewport height (`document.documentElement.scrollHeight === 720`),
+  so `fullPage` still yields a 720-tall PNG that ends at the Calculate
+  button. The driver calls `scrollIntoViewIfNeeded()` on the "Sync Plan"
+  header before the final screenshot so `03_result.png` actually shows the
+  computed result. If you drop that call, the file is misleading — the
+  smoke still passes (the plan text is extracted from the DOM) but the
+  screenshot won't be evidence of it.
 - **Streamlit's DOM is not stable across versions.** 1.57 rendered the
   date field as a text input over a calendar popup (`aria-label="Select a
   date."`, placeholder `YYYY/MM/DD`, day cells were bare `<div>`s clicked

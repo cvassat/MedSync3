@@ -49,7 +49,13 @@ try {
   await page.screenshot({ path: `${OUT}/02_filled.png`, fullPage: true });
 
   await page.getByRole('button', { name: 'Calculate' }).click();
-  await page.getByText('Sync Plan').waitFor({ timeout: 15000 });
+  const syncPlan = page.getByText('Sync Plan');
+  await syncPlan.waitFor({ timeout: 15000 });
+  // Streamlit renders the plan inside a scrollable inner container — the
+  // outer document stays at viewport height, so `fullPage` alone captures a
+  // screenshot that doesn't include the result. Scroll the plan into view
+  // first so it actually appears in the PNG.
+  await syncPlan.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${OUT}/03_result.png`, fullPage: true });
 
   const plan = await page.getByText(/units needed to sync/).allInnerTexts();
