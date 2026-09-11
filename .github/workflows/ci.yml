@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: pytest -q
+
+  smoke:
+    runs-on: ubuntu-latest
+    env:
+      STREAMLIT_BROWSER_GATHER_USAGE_STATS: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pip install -r requirements.txt
+      - run: npm install --no-save playwright@1.56.1
+      - run: npx playwright install --with-deps chromium
+      - name: Start Streamlit
+        run: |
+          nohup streamlit run med_sync_app_updated.py \
+            --server.port 8501 --server.headless true --server.address 127.0.0.1 \
+            > streamlit.log 2>&1 &
+          timeout 60 bash -c 'until curl -sf http://127.0.0.1:8501/_stcore/health >/dev/null; do sleep 1; done'
+      - name: Drive the app
+        run: node .claude/skills/run-medsync3/driver.mjs
+        env:
+          SHOT_DIR: ${{ github.workspace }}/screenshots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-screenshots
+          path: |
+            screenshots/
+            streamlit.log
