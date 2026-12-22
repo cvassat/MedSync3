@@ -19,7 +19,9 @@ jobs:
       - run: pytest -q
 
   smoke:
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest is now 26.04, which playwright 1.56's --with-deps
+    # installer does not recognise ("does not support chromium on ubuntu26.04").
+    runs-on: ubuntu-24.04
     env:
       STREAMLIT_BROWSER_GATHER_USAGE_STATS: "false"
     steps:
