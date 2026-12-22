@@ -1,20 +1,25 @@
 ---
 name: run-medsync3
-description: Build, run, and drive MedSync3 — the Streamlit Medication Sync Calculator. Use when asked to start MedSync3, run it, screenshot its UI, drive the calculator, or interact with the running app.
+description: Build, run, test, and drive MedSync3 — the Streamlit Medication Sync Calculator. Use when asked to start MedSync3, run it, run its tests, screenshot its UI, drive the calculator, or interact with the running app.
 ---
 
-MedSync3 is a single-file Streamlit web app (a medication refill-sync
-calculator). You run it by launching the Streamlit server, then driving
-headless Chromium against it with `.claude/skills/run-medsync3/driver.mjs`,
-which fills the form, clicks Calculate, and saves screenshots.
+MedSync3 is a Streamlit web app (a medication refill-sync calculator). You
+run it by launching the Streamlit server, then driving headless Chromium
+against it with `.claude/skills/run-medsync3/driver.mjs`, which fills the
+form (one existing medication plus a new one), clicks Calculate, checks the
+computed plan, and saves screenshots. The same driver runs in CI on every
+push (`.github/workflows/ci.yml`).
 
 All paths below are relative to the repo root (`MedSync3/`).
 
-There are two entrypoints:
-- **`med_sync_app_updated.py`** — the main, self-contained app. No external
-  services. This is what the driver targets.
+Layout:
+- **`medsync/core.py`** — pure calculator, no Streamlit. Unit-tested.
+- **`medsync/ui.py`** — the shared form + results (`render_calculator()`).
+- **`medsync/auth.py`** — Supabase login gate for the second entrypoint.
+- **`med_sync_app_updated.py`** — main entrypoint: just the calculator. The
+  driver targets this.
 - **`med_sync_app_with_login_and_supabase.py`** — same calculator behind a
-  Supabase email/password login. Secondary; see [Run: login app](#run-login-app).
+  Supabase login. Secondary; see [Run: login app](#run-login-app).
 
 ## Prerequisites
 
@@ -27,19 +32,24 @@ driver works by pointing `PLAYWRIGHT_BROWSERS_PATH` at it. **Do not run
 
 ## Setup
 
-Create a venv and install Streamlit:
+`requirements-dev.txt` pulls in the pinned runtime deps plus pytest/ruff.
+Streamlit is pinned (`1.62.0`) because the driver's selectors depend on its
+DOM, which has changed between releases:
 
 ```bash
 python3 -m venv .venv
 . .venv/bin/activate
 pip install -q --upgrade pip
-pip install -q streamlit
+pip install -q -r requirements-dev.txt
 ```
 
-Only for the login app, also install the Supabase client:
+## Test
+
+Lint and unit tests (what CI's `test` job runs):
 
 ```bash
-pip install -q supabase
+. .venv/bin/activate
+ruff check . && ruff format --check . && pytest -q
 ```
 
 ## Run (agent path)
@@ -56,20 +66,20 @@ echo $! > /tmp/streamlit.pid
 timeout 40 bash -c 'until curl -sf http://127.0.0.1:8501/_stcore/health >/dev/null; do sleep 1; done' && echo HEALTHY
 ```
 
-Drive it. The driver launches headless Chromium, fills the new-medication
-form, picks a future sync date from the calendar, clicks Calculate, prints
-the resulting plan line, and writes `01_initial.png` / `02_filled.png` /
-`03_result.png`:
+Drive it. The driver sets one existing medication (Lisinopril, 1/day, 10
+left), a new one (Metformin, 2/day), a sync date 30 days out, clicks
+Calculate, asserts the two plan lines, and writes `01_initial.png` /
+`02_filled.png` / `03_result.png`:
 
 ```bash
 cd .claude/skills/run-medsync3
 PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers node driver.mjs
 ```
 
-Expected tail of output:
+Expected tail of output (the date is whatever 30 days from today is):
 
 ```
-PLAN_LINES: ["Metformin (new): 40 units needed to sync by 2026-06-15"]
+PLAN_LINES: ["Lisinopril: 10 days on hand, 20 units needed to sync by <YYYY-MM-DD>","Metformin (new): 60 units needed to sync by <YYYY-MM-DD>"]
 OK: smoke flow passed, screenshots in /home/user/MedSync3/.claude/skills/run-medsync3/screenshots
 ```
 
@@ -84,7 +94,10 @@ kill $(cat /tmp/streamlit.pid)
 
 ## Run: login app
 
-Launch on a separate port (needs the `supabase` package from Setup):
+Launch on a separate port. It needs Supabase credentials — copy
+`.streamlit/secrets.toml.example` to `.streamlit/secrets.toml` and fill it
+in, or export `SUPABASE_URL` / `SUPABASE_KEY`; without them the page shows
+a configuration error instead of the login form:
 
 ```bash
 . .venv/bin/activate
@@ -95,11 +108,10 @@ echo $! > /tmp/streamlit2.pid
 timeout 40 bash -c 'until curl -sf http://127.0.0.1:8502/_stcore/health >/dev/null; do sleep 1; done' && echo HEALTHY
 ```
 
-It renders a Login / Sign Up screen. The calculator only appears **after**
-a successful login, which round-trips to Supabase and requires email
-confirmation — that cannot complete headless in this container. So this
-entrypoint is only verifiable up to the login screen here; use the main
-app for driving the calculator.
+The calculator only appears **after** a successful login, which round-trips
+to Supabase and requires a confirmed account — that cannot complete headless
+in this container. This entrypoint is only verifiable up to the login screen
+here; use the main app for driving the calculator.
 
 ## Run (human path)
 
@@ -110,59 +122,70 @@ Playwright instead.
 
 ## Direct invocation
 
-The calculator logic is a pure function, importable without Streamlit's
-server. Useful for testing changes to the math without a browser:
+The math is a pure function with no Streamlit dependency:
 
 ```bash
 . .venv/bin/activate
 python -c "
-import importlib.util
-spec = importlib.util.spec_from_file_location('m', 'med_sync_app_updated.py')
-m = importlib.util.module_from_spec(spec)
-import streamlit  # the module touches st at import time
-spec.loader.exec_module(m)
-print(m.calculate_sync_quantities(
-    [{'name':'A','daily_dose':1,'remaining':10}],
-    {'name':'B','daily_dose':2}, '2026-06-15'))
+from datetime import date
+from medsync.core import ExistingMedication, NewMedication, calculate_sync_quantities
+for line in calculate_sync_quantities(
+    [ExistingMedication('Lisinopril', 1, 10)], NewMedication('Metformin', 2),
+    date(2026, 10, 11), today=date(2026, 9, 11)):
+    print(line)
 "
 ```
 
-It prints the plan list (`[{'name': 'A', ...}, {'name': 'B (new)', ...}]`)
-after a burst of `missing ScriptRunContext!` warnings — those are expected
-when importing a Streamlit script outside the server and can be ignored.
+Prints `SyncLine(name='Lisinopril', days_left=10, units_needed=20, is_new=False)`
+then `SyncLine(name='Metformin (new)', days_left=0, units_needed=60, is_new=True)`.
 
 ## Gotchas
 
-- **`PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers` is mandatory.** Without it
-  Playwright looks in `~/.cache/ms-playwright` (empty) and tries to
+- **`PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers` is mandatory here.** Without
+  it Playwright looks in `~/.cache/ms-playwright` (empty) and tries to
   download — which fails, the CDN host is blocked. The pre-installed build
   1194 only matches the **node** `playwright@1.56.1`; the venv's Python
-  `playwright` wants revision 1223 and will not work. Drive with node.
-- **"Number of existing medications" is a dead control.** It lives inside
-  `st.form`, and Streamlit does not re-run on form-widget changes until the
-  form is submitted — so increasing it never adds the per-medication input
-  rows. The only working flow is the new-medication fields + a sync date.
-  Don't waste time trying to drive the existing-meds rows; they never render.
-- **The date field's accessible name is "Select a date.", not "Desired
-  Sync Date".** Match it with `getByPlaceholder('YYYY/MM/DD')`. Typing a
-  value into it does **not** stick — you must open the calendar popup and
-  click a day cell. Day numbers are bare `<div>`s (no role/aria-label), so
-  the driver clicks them by exact text.
-- **Sync date must be in the future** or Calculate shows an error and
-  returns no plan. The driver jumps to next month and clicks day 15 to
-  guarantee this regardless of the current date.
+  `playwright` wants a newer revision and will not work. Drive with node.
+  (CI installs its own browser with `npx playwright install`, so it does not
+  set this.)
+- **"Number of existing medications" must stay outside `st.form`.** A form
+  widget only reports its value on submit, so if that count moves inside the
+  form the per-medication rows never render — the original app had exactly
+  this bug and the feature was dead. The driver commits the count with Enter
+  and waits for `Medication 1 Name` to appear.
+- **The date field is a native `<input type="date">` with no aria-label,
+  no placeholder, and no `name`** — `getByLabel('Desired Sync Date')` will
+  not match it. The driver targets it as `input[type="date"]` and fills an
+  ISO `YYYY-MM-DD` string.
+- **The driver builds its date from local time, not `toISOString()`.** The
+  server's `date.today()` is local; the UTC date can differ near midnight
+  and would shift the expected unit counts by a day's dose.
 - **Console errors are expected and benign.** Streamlit's usage-metrics
   fetch fails (`ERR_CERT_AUTHORITY_INVALID` / "Failed to fetch metrics
   config") because outbound telemetry is blocked. This does not affect the
   app — the driver still passes. Don't treat these as failures.
+- **`fullPage: true` does not capture the Sync Plan on its own.** Streamlit
+  renders the plan inside a scrollable inner container; the outer document
+  stays at viewport height, so `fullPage` still yields a 720-tall PNG that
+  ends at the Calculate button. The driver calls `scrollIntoViewIfNeeded()`
+  on the "Sync Plan" header before the final screenshot so `03_result.png`
+  actually shows the computed result.
+- **Streamlit's DOM is not stable across versions.** 1.57 rendered the
+  date field as a text input over a calendar popup; 1.62 replaced it with a
+  native date input. That's why `requirements.txt` pins `streamlit==1.62.0`.
+  If you bump it and the driver breaks on the date field, that's the reason.
 
 ## Troubleshooting
 
-- **`Named export 'chromium' not found`** — the global Playwright is
-  CommonJS; the driver loads it via `createRequire`, don't `import` it
-  directly as ESM.
-- **Driver hangs on `getByText('Sync Plan')`** — the date was left at today
-  (or earlier). Confirm the calendar day click landed on a future date; the
-  `02_filled.png` screenshot shows the chosen `Desired Sync Date`.
+- **`playwright not found; set PLAYWRIGHT_NODE_MODULES`** — the driver
+  looks for playwright next to itself, up the tree (`node_modules/`), then
+  in `/opt/node22/lib/node_modules/`. Point the env var at whichever
+  directory has it.
+- **Driver hangs on `getByLabel('Medication 1 Name')`** — the count was
+  not committed. It needs Enter (or blur) after `fill`; `setNumber` does
+  that.
+- **`FAIL: unexpected sync plan`** — the numbers are off by one dose. Check
+  that the server and driver agree on today's date (timezone), and that the
+  math in `medsync/core.py` still uses calendar dates, not `datetime.now()`.
 - **`EADDRINUSE` / port 8501 busy** — a previous server is still up.
   `kill $(cat /tmp/streamlit.pid)` or `pkill -f 'streamlit run'` first.

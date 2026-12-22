@@ -1,4 +1,9 @@
 .venv/
 __pycache__/
 *.pyc
+.pytest_cache/
+.ruff_cache/
+node_modules/
+.streamlit/secrets.toml
 .claude/skills/run-medsync3/screenshots/
+screenshots/
